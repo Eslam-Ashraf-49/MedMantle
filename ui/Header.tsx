@@ -27,7 +27,13 @@ export function Header({
         </button>
       </div>
       {!admin ? (
-        <button className="search-link" onClick={() => show({ type: 'search' })}>
+        <button
+          className="search-link"
+          aria-label="ابحث باسم المريض أو رقم الهاتف"
+          aria-keyshortcuts="Control+k Meta+k"
+          aria-haspopup="dialog"
+          onClick={() => show({ type: 'search' })}
+        >
           <Search size={20} />
           <span>ابحث باسم المريض أو رقم الهاتف</span>
           <kbd dir="ltr">Ctrl K</kbd>
@@ -52,7 +58,16 @@ export function Header({
             {jobs.length > 0 && <i />}
           </button>
         )}
-        <button className="profile" onClick={() => show({ type: admin ? 'switch' : 'role' })}>
+        <button
+          className="profile"
+          aria-label={
+            admin
+              ? 'مالك المنصة، وَصل، اختيار مساحة العمل'
+              : `${user}، ${roles[role]}، الحساب وصلاحيات العرض`
+          }
+          aria-haspopup="dialog"
+          onClick={() => show({ type: admin ? 'switch' : 'role' })}
+        >
           <Avatar s={user} />
           <span>
             <b>{user}</b>
