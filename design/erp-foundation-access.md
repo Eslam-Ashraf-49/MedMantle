@@ -1,0 +1,16 @@
+# ERP foundation: authorization kernel v0
+
+Source: baseline `4d53f3dfca234a877e04543466ce1bf2b2455e9c`, planning issues #5, #6, #9. This first isolated change is a pure policy kernel and tests, **not** a live authorization migration. No API/UI behavior changes; the legacy Office route still uses the legacy role policy. Do not expose the old sandbox to real patient data. No production release.
+
+## Policy contract
+
+`authorize()` takes **trusted server-hydrated data only**: active membership, tenant and branch IDs, persisted resource grants, exact entitlement record for the requested business module, and an actual object scope resolved by the repository. Client-provided `as`, `owner`, branch, patient, entitlement, release flag, approvals and care assignment cannot be trusted; derive them from authenticated server state. Each module can operate under its own entitlement without another business module. Shared identity/tenant foundation is not a business module. Module resource identifiers are explicit and unambiguous. Default deny. A commercial owner has no clinical grant or care assignment by ownership, and support is denied by default. An export approval is a separate, time-limited, revocable authorization scoped to actor, tenant, branch, resource and patient, loaded from an approved clinical-records custodian workflow. Re-evaluate grants and approvals at export creation and download. Expired, revoked or ambiguous entitlement denies. Explicit continuity decisions are distinct from commercial roles; retention, access-continuity and billing policies require further review before activation. Patient portal is read-only here and limited to own released objects. Grant delegation only within active same-tenant branch memberships and explicit delegable authority; care assignments and approval workflows are distinct from grant delegation.
+
+## Next integration
+
+1. Normalize and persist membership/branch/entitlement/resource grants and clinical care assignments; explicit migration retaining existing synthetic records. Introduce server-hydrated request context; current `Office.scope()` must move away from owner-preview role inference before data is real.
+2. Add per-record filters at the repository/projection layer before returning or aggregating data. A clinical collection is not a wildcard grant; every record must be scoped, including search, count, attachments and exports. Map each route/action to exact module/resource/action. Add endpoint tests with 2 tenants/branches and server-side revocation, malicious client role parameters and audit.
+3. Add grant editor/audit, default role templates derived from reviewed permission matrix, entitlements lifecycle persistence, continuity/export approvals, and event contracts. Do not silently default to clinical permissions. Add UI capabilities projection only as a display aid; API rechecks every request.
+4. Keep existing clinical feature regression tests. Independent modules and desktop shell will be integrated incrementally. No pricing/checkout/deployment/automatic deletion.
+
+Run pure tests on Node 24: `node --test tests/foundation-access.test.mjs`. Eleven tests passed locally on synthetic fixtures; no dependency install needed. This is a narrow unit test, not proof of API, database, desktop, or production security.
