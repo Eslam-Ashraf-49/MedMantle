@@ -17,7 +17,7 @@ const writeActions = new Set<Action>(['create', 'update', 'approve', 'correct'])
 const actions = new Set<Action>(['read', 'create', 'update', 'approve', 'correct', 'export'])
 export type Scope = { tenantId: string; branchId: string; module: ModuleId; resource: Resource; action: Action; patientId?: string; releasedToPatient?: boolean }
 export type Grant = { branchId: string; module: ModuleId; resource: Resource; actions: readonly Action[] }
-export type Membership = { tenantId: string; userId: string; active: boolean; kind: 'staff' | 'patient' | 'platform-support'; branchIds: readonly string[]; grants: readonly Grant[]; carePatientIds: readonly string[]; patientId?: string }
+export type Membership = { tenantId: string; userId: string; active: boolean; kind: 'staff' | 'patient' | 'platform-support'; branchIds: readonly string[]; grants: readonly Grant[]; careAssignments: readonly { branchId: string; patientId: string }[]; patientId?: string }
 export type Entitlement = { tenantId: string; branchId: string; module: ModuleId; state: EntitlementState }
 /** Explicit server-authorized continuity for records during suspended/export-only state. Never derives from billing role. */
 export type Continuity = { tenantId: string; branchId: string; module: ModuleId; userId: string; actions: readonly ('read' | 'export')[] }
@@ -45,7 +45,7 @@ export function authorize(member: Membership, entitlements: readonly Entitlement
     if (s.module !== 'patient-book' || s.action !== 'read' || !member.patientId || s.patientId !== member.patientId || s.releasedToPatient !== true || !['appointments', 'clinical-record', 'clinical-attachment', 'rehab', 'patient-payment'].includes(s.resource)) return deny('patient-scope')
   } else if (clinical.has(s.resource)) {
     // No wildcard or ownership bypass. Collection reads require per-object checks by the repository.
-    if (!s.patientId || !member.carePatientIds.includes(s.patientId)) return deny('care-scope')
+    if (!s.patientId || !member.careAssignments.some(c => c.branchId === s.branchId && c.patientId === s.patientId)) return deny('care-scope')
     if (s.action === 'export' && !exportApprovals.some(a => !a.revoked && a.expiresAt > now && a.tenantId === s.tenantId && a.branchId === s.branchId && a.userId === member.userId && a.patientId === s.patientId && a.resource === s.resource)) return deny('clinical-export-approval')
   }
   return { allowed: true }
