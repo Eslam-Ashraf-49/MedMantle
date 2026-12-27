@@ -26,6 +26,7 @@ with sync_playwright() as p:
     expect(page.locator('.pb-list li')).to_have_count(1)
     expect(page.get_by_text('Synthetic 11',exact=True)).to_be_visible()
     expect(page.get_by_role('button',name='Next',exact=True)).to_be_disabled()
+    expect(page.locator('#pb-section')).to_be_focused()
     page.get_by_role('button',name='First page').click()
     expect(page.locator('.pb-list li')).to_have_count(10)
     page.get_by_label('Search by name').fill('FORBIDDEN');page.get_by_role('button',name='Search',exact=True).click()
@@ -34,8 +35,17 @@ with sync_playwright() as p:
     expect(page.locator('.pb-list li')).to_have_count(1)
     page.get_by_role('button',name='Open: Synthetic 03').click()
     expect(page.get_by_role('heading',name='Record details')).to_be_visible()
+    expect(page.locator('#pb-detail')).to_be_focused()
     expect(page.locator('.pb-card').last.get_by_text('Synthetic 03',exact=True)).to_be_visible()
     page.get_by_role('button',name='Close',exact=True).click();expect(page.get_by_role('heading',name='Record details')).to_have_count(0)
+    expect(page.get_by_role('button',name='Open: Synthetic 03')).to_be_focused()
+    # A detail failure remains visible even when the list itself refreshes successfully.
+    control('fail-detail');page.get_by_role('button',name='Open: Synthetic 03').click();expect(page.get_by_text('Could not open the record. Please retry.')).to_be_visible();expect(page.locator('.pb-list li')).to_have_count(1);expect(page.locator('#pb-section')).to_be_focused()
+    control('recover-detail');control('revoke-one');page.get_by_role('button',name='Open: Synthetic 03').click();expect(page.get_by_text('The selected record is no longer available.')).to_be_visible();expect(page.get_by_label('Search by name')).to_have_value('');expect(page.locator('.pb-list li')).to_have_count(10)
+    # Backgrounding removes search data and list until reauthorization; pageshow resumes.
+    page.get_by_label('Search by name').fill('Synthetic 04');page.get_by_role('button',name='Search',exact=True).click();expect(page.locator('.pb-list li')).to_have_count(1)
+    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted:true}))");expect(page.get_by_label('Search by name')).to_have_value('');expect(page.locator('.pb-list li')).to_have_count(0)
+    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true}))");expect(page.locator('.pb-list li')).to_have_count(10)
     # Real direct API requests with forged filters, cross-tenant IDs and unknown objects.
     resp=page.request.get(origin+'/api/patient-book/operational/list?tenant=tenant-b&branch=branch-a&resource=patient-directory');assert resp.json()=={'items':[],'nextCursor':None}
     resp=page.request.get(origin+'/api/patient-book/operational?tenant=tenant-a&branch=branch-a&resource=patient-directory&id=dir-00');assert resp.status==404
@@ -51,8 +61,8 @@ with sync_playwright() as p:
     # Subsequent real read reauthorizes; previously displayed names disappear immediately.
     control('revoke');page.get_by_role('button',name='إعادة التحقق').click();expect(page.get_by_text('لا توجد نتائج متاحة.')).to_be_visible();expect(page.locator('.pb-list li')).to_have_count(0)
     control('fail');page.get_by_role('button',name='إعادة التحقق').click();expect(page.get_by_text('تعذر تحميل السجلات. يرجى إعادة المحاولة.')).to_be_visible();expect(page.locator('.pb-list li')).to_have_count(0)
-    control('recover');control('logout');page.get_by_role('button',name='إعادة التحقق').click();expect(page.get_by_text('انتهت جلسة الدخول. يرجى تسجيل الدخول مجددًا.')).to_be_visible();expect(page.get_by_role('link',name='تسجيل الدخول')).to_be_visible()
+    control('recover');page.get_by_label('بحث بالاسم').fill('Synthetic 05');control('logout');page.get_by_role('button',name='إعادة التحقق').click();expect(page.get_by_text('انتهت جلسة الدخول. يرجى تسجيل الدخول مجددًا.')).to_be_visible();expect(page.get_by_role('link',name='تسجيل الدخول')).to_be_visible();expect(page.get_by_label('بحث بالاسم')).to_have_value('')
     control('login');control('disable');page.get_by_role('button',name='إعادة التحقق').click();expect(page.get_by_text('السجلات غير متاحة.')).to_be_visible()
     assert not errors,errors
-    print('PASS: actual Chromium, React UI + local HTTP handlers + Miniflare D1; RTL/LTR, both themes, mobile, keyboard, list/search/pagination/detail, forbidden records, forged scope, stale navigation, revocation, 503, 401, proof off')
+    print('PASS: actual Chromium, React UI + local HTTP handlers + Miniflare D1; RTL/LTR, both themes, mobile, keyboard, list/search/pagination/detail, forbidden records, forged scope, stale navigation, revocation, 503, 401, proof off, focus restoration, detail error notice, search clearing and background recheck')
     browser.close()
