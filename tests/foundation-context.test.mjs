@@ -28,7 +28,7 @@ test('mutation of membership or entitlement revokes read on next server hydratio
 test('database constraints reject forged tenant/branch association and invalid resource/grant/export',()=>{const{run,sql}=setup();for(const p of [()=>run('INSERT INTO erp_branches VALUES (?,?)','bad','x'),()=>run('INSERT INTO erp_branch_members VALUES (?,?,?)','a','missing','doctor'),()=>run('INSERT INTO erp_care_assignments VALUES (?,?,?,?)','a','x','doctor','missing'),()=>run('INSERT INTO erp_grants VALUES (?,?,?,?,?,?,?)','a','x','doctor','crm','clinical-record','read',null),()=>run('INSERT INTO erp_grants VALUES (?,?,?,?,?,?,?)','a','x','doctor','patient-book','appointments','read',null),()=>run('INSERT INTO erp_object_index VALUES (?,?,?,?,?,?,?)','a','x','patient-book','appointments','bad',null,0),()=>run('INSERT INTO erp_patient_export_approvals VALUES (?,?,?,?,?,?,?,?,?)','bad','a','x','doctor','p1','clinical-record','doctor',100,0)])assert.throws(p);sql.close()});
 
 const apiReq=(resource='appointments',id='aptp1',mode='read',extra={},method='GET',headers={})=>new Request('https://proof.example.test/api/patient-book/operational?'+new URLSearchParams({tenant:'a',branch:'x',resource,id,mode,...extra}),{method,headers});
-const serve=(db,actor,request=apiReq(),options={})=>handleOperationalHttp(request,{enabled:true,authenticatedIdentity:async()=>actor?{userId:actor}:null,database:db,now:()=>10,...options});
+const serve=(db,actor,request=apiReq(),options={})=>handleOperationalHttp(request,{enabled:true,allowInjectedIdentityForTests:true,authenticatedIdentity:async()=>actor?{userId:actor}:null,database:db,now:()=>10,...options});
 test('HTTP: default off, authenticated identity required, unsupported writes denied, missing DB fails closed',async()=>{
   const{reader,sql}=setup();assert.equal((await serve(reader,'reception',apiReq(),{enabled:false})).status,404);assert.equal((await serve(reader,null)).status,401);assert.equal((await serve(reader,'reception',apiReq('appointments','aptp1','read',{},'POST'))).status,405);assert.equal((await serve(undefined,'reception')).status,503);sql.close();
 });
@@ -66,7 +66,7 @@ test('module registry has approved boundaries, no cross-module purchase order or
 });
 
 const listReq=(resource='appointments',extra={},method='GET',headers={})=>new Request('https://proof.example.test/api/patient-book/operational/list?'+new URLSearchParams({tenant:'a',branch:'x',resource,...extra}),{method,headers});
-const listServe=(db,actor,request=listReq(),options={})=>handleCollectionHttp(request,{enabled:true,authenticatedIdentity:async()=>actor?{userId:actor}:null,database:db,now:()=>10,...options});
+const listServe=(db,actor,request=listReq(),options={})=>handleCollectionHttp(request,{enabled:true,allowInjectedIdentityForTests:true,authenticatedIdentity:async()=>actor?{userId:actor}:null,database:db,now:()=>10,...options});
 const empty={items:[],nextCursor:null};
 const listPage=async (db,actor,request,options)=>{const r=await listServe(db,actor,request,options);assert.equal(r.status,200);assert.match(r.headers.get('Cache-Control'),/no-store/);return r.json()};
 test('collection: assignment filtering precedes limit, cursor and literal search; no global count',async()=>{

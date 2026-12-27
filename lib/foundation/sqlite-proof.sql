@@ -38,3 +38,14 @@ CREATE TABLE erp_operational_records (
     (resource='patient-payment' AND display_name IS NULL AND scheduled_at IS NULL AND appointment_status IS NULL AND amount_minor IS NOT NULL AND amount_minor BETWEEN 0 AND 9007199254740991 AND currency IS NOT NULL AND currency GLOB '[A-Z][A-Z][A-Z]' AND payment_status IS NOT NULL AND payment_status IN ('pending','paid','refunded','void'))
   )
 );
+
+-- Synthetic session authority only. Provisioned outside public HTTP by an authorized fixture operator.
+-- Raw bearer tokens are never stored. Epoch seconds; no session may change tenant/branch/actor.
+CREATE TABLE erp_proof_sessions (
+  token_digest TEXT PRIMARY KEY NOT NULL CHECK(length(token_digest)=64 AND token_digest NOT GLOB '*[^0-9a-f]*'),
+  tenant_id TEXT NOT NULL, branch_id TEXT NOT NULL, user_id TEXT NOT NULL,
+  issued_at_s INTEGER NOT NULL CHECK(issued_at_s>0 AND typeof(issued_at_s)='integer'),
+  expires_at_s INTEGER NOT NULL CHECK(typeof(expires_at_s)='integer' AND expires_at_s>issued_at_s AND expires_at_s<=issued_at_s+900),
+  revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),
+  FOREIGN KEY(tenant_id,branch_id,user_id) REFERENCES erp_branch_members(tenant_id,branch_id,user_id)
+);

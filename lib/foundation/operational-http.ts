@@ -1,3 +1,4 @@
+import { hasProofIdentity } from './proof-session'
 import { OPERATIONAL_RESOURCES, readOperationalObject, type AccessReader, type OperationalResource } from './context'
 
 const safeHeaders = {
@@ -10,7 +11,8 @@ const respond = (value: unknown, status = 200, extra: Record<string, string> = {
 
 export interface OperationalHttpDependencies {
   enabled: boolean
-  authenticatedIdentity(): Promise<{ userId: string } | null>
+  allowInjectedIdentityForTests?: boolean
+  authenticatedIdentity(): Promise<{ userId: string; sessionDigest?: string } | null>
   database?: AccessReader
   now?(): number
 }
@@ -21,7 +23,7 @@ export async function handleOperationalHttp(req: Request, deps: OperationalHttpD
   if (req.method !== 'GET') return respond({ error: 'method-not-allowed' }, 405, { Allow: 'GET' })
   try {
     const identity = await deps.authenticatedIdentity()
-    if (!identity?.userId) return respond({ error: 'authentication-required' }, 401)
+    if (!hasProofIdentity(identity, deps.allowInjectedIdentityForTests)) return respond({ error: 'authentication-required' }, 401)
     if (!deps.database) return respond({ error: 'service-unavailable' }, 503)
     const query = new URL(req.url).searchParams
     const keys = ['tenant', 'branch', 'resource', 'id', 'mode']
@@ -30,7 +32,7 @@ export async function handleOperationalHttp(req: Request, deps: OperationalHttpD
     const resource = query.get('resource') as OperationalResource, mode = query.get('mode') || 'read'
     const validId = (value: string) => /^[a-zA-Z0-9_-]{1,128}$/.test(value)
     if (!validId(tenantId) || !validId(branchId) || !validId(objectId) || !OPERATIONAL_RESOURCES.includes(resource) || !['read', 'export'].includes(mode)) return respond({ error: 'invalid-request' }, 400)
-    const item = await readOperationalObject(deps.database, identity.userId, { tenantId, branchId, objectId, module: 'patient-book', resource, action: mode === 'export' ? 'export' : 'read' }, deps.now?.() ?? Date.now())
+    const item = await readOperationalObject(deps.database, identity.userId, { tenantId, branchId, objectId, module: 'patient-book', resource, action: mode === 'export' ? 'export' : 'read' }, deps.now?.() ?? Date.now(), identity.sessionDigest)
     // Uniform response: never expose existence, scope failure reason, PHI or metadata about other patients/tenants.
     if (!item) return respond({ error: 'unavailable' }, 404)
     return respond({ item }, 200, mode === 'export' ? { 'Content-Disposition': `attachment; filename="patient-book-${resource}.json"` } : {})

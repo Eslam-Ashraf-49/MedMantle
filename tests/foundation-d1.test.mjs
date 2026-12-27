@@ -31,7 +31,7 @@ test('local D1 binding accepts the scoped SQL and denies export after custodian 
       await run('INSERT INTO erp_branch_members VALUES (?,?,?)','tenant-a','branch-a',u)
     }
     for (const action of ['read','export']) await run('INSERT INTO erp_grants VALUES (?,?,?,?,?,?,?)','tenant-a','branch-a','accountant','patient-book','patient-payment',action,'branch')
-    const deps = { enabled:true, authenticatedIdentity:async()=>({ userId:'accountant' }), database:db, now:()=>10 }
+    const deps = { enabled:true, allowInjectedIdentityForTests:true, authenticatedIdentity:async()=>({ userId:'accountant' }), database:db, now:()=>10 }
     const req = (tenant='tenant-a',mode='read')=>new Request('https://proof.example.test/api/patient-book/operational?'+new URLSearchParams({tenant,branch:'branch-a',resource:'patient-payment',id:'pay-1',mode}))
     const collection = (tenant='tenant-a',extra={})=>new Request('https://proof.example.test/api/patient-book/operational/list?'+new URLSearchParams({tenant,branch:'branch-a',resource:'patient-payment',limit:'1',...extra}))
     const page = await handleCollectionHttp(collection(),deps)

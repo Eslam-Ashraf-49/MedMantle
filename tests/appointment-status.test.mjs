@@ -32,7 +32,7 @@ const command=(revision=0,status='confirmed',key='operation-key-0001')=>({expect
 function req({method='POST',t='a',b='x',id='apt-p1',body=command(),headers={},extra={}}={}){
  const url=origin+path+'?'+new URLSearchParams({tenant:t,branch:b,id,...extra});return new Request(url,{method,headers:{origin,'content-type':'application/json',...headers},body:method==='POST'?JSON.stringify(body):undefined})
 }
-const serve=(db,actor,request=req(),options={})=>handleAppointmentHttp(request,{enabled:true,authenticatedIdentity:async()=>actor?{userId:actor}:null,database:db,now:()=>10,...options})
+const serve=(db,actor,request=req(),options={})=>handleAppointmentHttp(request,{enabled:true,allowInjectedIdentityForTests:true,authenticatedIdentity:async()=>actor?{userId:actor}:null,database:db,now:()=>10,...options})
 const projection=(sql,t='a',b='x',id='apt-p1')=>sql.prepare('SELECT appointment_status AS status,revision FROM erp_operational_records WHERE tenant_id=? AND branch_id=? AND object_id=?').get(t,b,id)
 const count=sql=>sql.prepare('SELECT count(*) AS n FROM erp_appointment_status_events').get().n
 async function unavailable(r){assert.equal(r.status,404);assert.deepEqual(await r.json(),{error:'unavailable'})}
@@ -42,7 +42,7 @@ test('editable state, atomic update and unchanged patient release/other records;
  const result=await serve(db,'reception');assert.equal(result.status,200);assert.deepEqual(await result.json(),{result:{status:'confirmed',revision:1,replayed:false}});assert.match(result.headers.get('cache-control'),/no-store/)
  assert.deepEqual({...projection(sql)},{status:'confirmed',revision:1});for(const[t,b,id]of [['a','x','apt-p2'],['a','y','apt-p1'],['b','x','apt-p1']])assert.deepEqual({...projection(sql,t,b,id)},{status:'scheduled',revision:0})
  assert.equal(count(sql),1);const e=sql.prepare('SELECT * FROM erp_appointment_status_events').get();assert.equal(e.tenant_id,'a');assert.equal(e.branch_id,'x');assert.equal(e.actor_id,'reception');assert.equal(e.patient_id,'p1');assert.equal(e.object_id,'apt-p1');assert.equal(e.old_status,'scheduled');assert.equal(e.new_status,'confirmed');assert.equal(e.old_revision,0);assert.equal(e.new_revision,1);assert.equal(e.occurred_at,10)
- const deps={enabled:true,authenticatedIdentity:async()=>({userId:'reception'}),database:db};const old=await handleOperationalHttp(new Request(origin+'/api/patient-book/operational?tenant=a&branch=x&resource=appointments&id=apt-p1'),deps);assert.equal((await old.json()).item.status,'confirmed');const list=await handleCollectionHttp(new Request(origin+'/api/patient-book/operational/list?tenant=a&branch=x&resource=appointments'),deps);assert.equal((await list.json()).items[0].status,'confirmed')
+ const deps={enabled:true,allowInjectedIdentityForTests:true,authenticatedIdentity:async()=>({userId:'reception'}),database:db};const old=await handleOperationalHttp(new Request(origin+'/api/patient-book/operational?tenant=a&branch=x&resource=appointments&id=apt-p1'),deps);assert.equal((await old.json()).item.status,'confirmed');const list=await handleCollectionHttp(new Request(origin+'/api/patient-book/operational/list?tenant=a&branch=x&resource=appointments'),deps);assert.equal((await list.json()).items[0].status,'confirmed')
  assert.equal(sql.prepare('SELECT released_to_patient FROM erp_object_index WHERE tenant_id=? AND branch_id=? AND object_id=?').get('a','x','apt-p1').released_to_patient,1)
  }finally{sql.close()}
 });

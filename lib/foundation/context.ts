@@ -1,3 +1,4 @@
+import { sessionBinding, sessionFence } from './proof-session'
 import { authorize, type Action, type ClinicalExportApproval, type Continuity, type Decision, type Entitlement, type Grant, type Membership, type ModuleId, type Resource, type Scope } from './access'
 
 /** Narrow read port, compatible with D1's prepare/bind/first and the local Node SQLite fixture. */
@@ -12,7 +13,7 @@ type Row = { kind: Membership['kind']; active: number; memberPatient: string | n
 // Future write operations need a transaction/revision guard and reauthorization; no later unchecked query.
 // Legacy Office records are not automatically migrated.
 const QUERY = `WITH
- m AS (SELECT m.tenant_id,m.user_id,m.kind,m.active,m.patient_id FROM erp_memberships m JOIN erp_branch_members b ON b.tenant_id=m.tenant_id AND b.user_id=m.user_id WHERE m.tenant_id=?1 AND b.branch_id=?2 AND m.user_id=?3),
+ m AS (SELECT m.tenant_id,m.user_id,m.kind,m.active,m.patient_id FROM erp_memberships m JOIN erp_branch_members b ON b.tenant_id=m.tenant_id AND b.user_id=m.user_id WHERE m.tenant_id=?1 AND b.branch_id=?2 AND m.user_id=?3 AND ${sessionFence(8)}),
  o AS (SELECT * FROM erp_object_index WHERE tenant_id=?1 AND branch_id=?2 AND module_id=?4 AND resource=?5 AND object_id=?6)
  SELECT m.kind,m.active,m.patient_id AS memberPatient,o.patient_id AS patientId,o.released_to_patient AS released,
  p.resource AS payloadResource,p.display_name AS displayName,p.scheduled_at AS scheduledAt,p.appointment_status AS appointmentStatus,p.amount_minor AS amountMinor,p.currency,p.payment_status AS paymentStatus,
@@ -26,9 +27,9 @@ const QUERY = `WITH
 
 export type ObjectDecision = Decision | { allowed: false; reason: 'unavailable' }
 /** Do not disclose object existence to an unentitled caller. Missing membership/object -> same result. */
-async function hydrateDecision(db: AccessReader, authenticatedUserId: string, request: ObjectRequest, now: number): Promise<{decision: ObjectDecision; row?: Row}> {
+async function hydrateDecision(db: AccessReader, authenticatedUserId: string, request: ObjectRequest, now: number, sessionDigest?: string): Promise<{decision: ObjectDecision; row?: Row}> {
   if (!authenticatedUserId || !request.tenantId || !request.branchId || !request.objectId) return { decision: { allowed: false, reason: 'unavailable' } }
-  const row = await db.prepare(QUERY).bind(request.tenantId, request.branchId, authenticatedUserId, request.module, request.resource, request.objectId, now).first<Row>()
+  const row = await db.prepare(QUERY).bind(request.tenantId, request.branchId, authenticatedUserId, request.module, request.resource, request.objectId, now, sessionBinding(sessionDigest)).first<Row>()
   if (!row) return { decision: { allowed: false, reason: 'unavailable' } }
   const scope: Scope = { tenantId: request.tenantId, branchId: request.branchId, module: request.module, resource: request.resource, action: request.action, patientId: row.patientId ?? undefined, releasedToPatient: row.released === 1 }
   const member: Membership = { tenantId: request.tenantId, userId: authenticatedUserId, active: row.active === 1, kind: row.kind, branchIds: [request.branchId], patientId: row.memberPatient ?? undefined, grants: (JSON.parse(row.grants) as Grant[]).map(g => ({ ...g, patientScope: g.patientScope ?? undefined })), careAssignments: JSON.parse(row.care), operationalAssignments: JSON.parse(row.operational) }
@@ -61,9 +62,9 @@ export function projectOperationalObject(resource: OperationalResource, id: stri
 }
 
 /** Read/export the allowlisted projection from the SAME DB statement as authorization metadata. No second fetch. */
-export async function readOperationalObject(db: AccessReader, authenticatedUserId: string, request: ObjectRequest, now = Date.now()): Promise<OperationalObject | null> {
+export async function readOperationalObject(db: AccessReader, authenticatedUserId: string, request: ObjectRequest, now = Date.now(), sessionDigest?: string): Promise<OperationalObject | null> {
   if (request.module !== 'patient-book' || !OPERATIONAL_RESOURCES.some(r => r === request.resource) || !['read','export'].includes(request.action)) return null
-  const { decision, row } = await hydrateDecision(db, authenticatedUserId, request, now)
+  const { decision, row } = await hydrateDecision(db, authenticatedUserId, request, now, sessionDigest)
   if (!decision.allowed || !row?.patientId || row.payloadResource !== request.resource) return null
   return projectOperationalObject(request.resource as OperationalResource, request.objectId, row)
 }

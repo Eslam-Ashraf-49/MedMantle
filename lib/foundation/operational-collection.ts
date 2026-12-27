@@ -1,3 +1,4 @@
+import { sessionBinding, sessionFence } from './proof-session'
 import { OPERATIONAL_RESOURCES, projectOperationalObject, type OperationalObject, type OperationalResource, type ProjectionRow } from './context'
 
 export interface CollectionReader {
@@ -22,7 +23,7 @@ const QUERY = `WITH actor AS (
  JOIN erp_branch_members bm ON bm.tenant_id=m.tenant_id AND bm.user_id=m.user_id AND bm.branch_id=?2
  JOIN erp_entitlements e ON e.tenant_id=m.tenant_id AND e.branch_id=bm.branch_id AND e.module_id='patient-book'
  JOIN erp_grants g ON g.tenant_id=m.tenant_id AND g.branch_id=bm.branch_id AND g.user_id=m.user_id AND g.module_id=e.module_id AND g.resource=?4 AND g.action='read'
- WHERE m.tenant_id=?1 AND m.user_id=?3 AND m.active=1 AND m.kind IN ('staff','patient')
+ WHERE m.tenant_id=?1 AND m.user_id=?3 AND m.active=1 AND m.kind IN ('staff','patient') AND ${sessionFence(9)}
  AND (e.state IN ('trial','active','grace') OR (e.state='suspended' AND EXISTS (
    SELECT 1 FROM erp_continuity c
    JOIN erp_memberships approver ON approver.tenant_id=c.tenant_id AND approver.user_id=c.approved_by AND approver.active=1 AND approver.kind='staff'
@@ -45,9 +46,9 @@ ORDER BY o.object_id COLLATE BINARY LIMIT ?8;`
 
 type CollectionRow = ProjectionRow & { id: string }
 /** Empty, absent and forbidden collections have the same response. A cursor never confers access. */
-export async function listOperationalObjects(db: CollectionReader, authenticatedUserId: string, q: CollectionQuery, now = Date.now()): Promise<OperationalPage> {
+export async function listOperationalObjects(db: CollectionReader, authenticatedUserId: string, q: CollectionQuery, now = Date.now(), sessionDigest?: string): Promise<OperationalPage> {
   if (!authenticatedUserId || !validCollectionQuery(q)) return emptyPage()
-  const { results } = await db.prepare(QUERY).bind(q.tenantId, q.branchId, authenticatedUserId, q.resource, now, q.after ?? '', q.search ?? '', q.limit + 1).all<CollectionRow>()
+  const { results } = await db.prepare(QUERY).bind(q.tenantId, q.branchId, authenticatedUserId, q.resource, now, q.after ?? '', q.search ?? '', q.limit + 1, sessionBinding(sessionDigest)).all<CollectionRow>()
   if (results.length > q.limit + 1) throw new Error('invalid-collection-result')
   const items = results.map(row => {
     const item = projectOperationalObject(q.resource, row.id, row)

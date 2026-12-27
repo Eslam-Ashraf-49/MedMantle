@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:workers'
-import { getChatGPTUser } from '../../../chatgpt-auth'
+import { authenticateProofSession } from '@/lib/foundation/proof-session'
 import { handleOperationalHttp } from '@/lib/foundation/operational-http'
 
 export const dynamic = 'force-dynamic'
@@ -8,7 +8,7 @@ export const dynamic = 'force-dynamic'
 export async function GET(req: Request) {
   return handleOperationalHttp(req, {
     enabled: env.ERP_ACCESS_PROOF === '1',
-    authenticatedIdentity: getChatGPTUser,
+    authenticatedIdentity: () => authenticateProofSession(env.DB,req.headers.get('cookie')),
     database: env.DB,
   })
 }
