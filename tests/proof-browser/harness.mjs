@@ -1,0 +1,53 @@
+// Test harness ONLY: loopback ephemeral HTTP server and synthetic identities. Never imported by application routes.
+import { createServer } from 'node:http'
+import { readFileSync } from 'node:fs'
+import { Miniflare } from 'miniflare'
+import { build } from 'esbuild'
+import { handleCollectionHttp } from '../../lib/foundation/collection-http.ts'
+import { handleOperationalHttp } from '../../lib/foundation/operational-http.ts'
+const mf=new Miniflare({modules:true,script:'export default {fetch(){return new Response("local proof")}}',d1Databases:{DB:'synthetic-browser-proof'},d1Persist:false})
+const db=await mf.getD1Database('DB');const schema=readFileSync(new URL('../../lib/foundation/sqlite-proof.sql',import.meta.url),'utf8')
+for(const stmt of schema.replace(/^\s*--.*$/gm,'').split(';').map(s=>s.trim()).filter(Boolean)){if(!stmt.startsWith('PRAGMA foreign_keys'))await db.prepare(stmt).run()}
+const run=(sql,...values)=>db.prepare(sql).bind(...values).run()
+for(const tenant of ['tenant-a','tenant-b']){
+ await run('INSERT INTO erp_tenants VALUES (?)',tenant)
+ for(const branch of ['branch-a','branch-b']){
+  await run('INSERT INTO erp_branches VALUES (?,?)',tenant,branch)
+  await run('INSERT INTO erp_entitlements VALUES (?,?,?,?)',tenant,branch,'patient-book','active')
+  for(let i=0;i<12;i++){
+   const pid=`p-${branch}-${String(i).padStart(2,'0')}`,objectId=`dir-${String(i).padStart(2,'0')}`
+   await run('INSERT INTO erp_patients VALUES (?,?)',tenant,pid);await run('INSERT INTO erp_branch_patients VALUES (?,?,?)',tenant,branch,pid)
+   await run('INSERT INTO erp_object_index VALUES (?,?,?,?,?,?,?)',tenant,branch,'patient-book','patient-directory',objectId,pid,0)
+   const name=tenant==='tenant-a'&&branch==='branch-a'&&i>0?`Synthetic ${String(i).padStart(2,'0')}`:`FORBIDDEN ${tenant} ${branch} ${i}`
+   await run('INSERT INTO erp_operational_records (tenant_id,branch_id,resource,object_id,display_name) VALUES (?,?,?,?,?)',tenant,branch,'patient-directory',objectId,name)
+   if(i===1){await run('INSERT INTO erp_object_index VALUES (?,?,?,?,?,?,?)',tenant,branch,'patient-book','appointments','apt-01',pid,0);await run('INSERT INTO erp_operational_records (tenant_id,branch_id,resource,object_id,scheduled_at,appointment_status) VALUES (?,?,?,?,?,?)',tenant,branch,'appointments','apt-01','2027-01-01T09:00:00Z','confirmed')}
+  }
+ }
+}
+await run('INSERT INTO erp_memberships VALUES (?,?,?,?,?)','tenant-a','test-user','staff',1,null)
+await run('INSERT INTO erp_branch_members VALUES (?,?,?)','tenant-a','branch-a','test-user')
+for(const resource of ['patient-directory','appointments'])await run('INSERT INTO erp_grants VALUES (?,?,?,?,?,?,?)','tenant-a','branch-a','test-user','patient-book',resource,'read','assigned')
+for(let i=1;i<12;i++)await run('INSERT INTO erp_operational_assignments VALUES (?,?,?,?,?)','tenant-a','branch-a','test-user',`p-branch-a-${String(i).padStart(2,'0')}`,'patient-directory')
+await run('INSERT INTO erp_operational_assignments VALUES (?,?,?,?,?)','tenant-a','branch-a','test-user','p-branch-a-01','appointments')
+const assets=await build({entryPoints:['tests/proof-browser/entry.tsx'],bundle:true,write:false,outdir:'out',format:'iife',jsx:'automatic',tsconfig:'tsconfig.json',external:['/fonts/*'],define:{'process.env.NODE_ENV':'"production"'}})
+const js=assets.outputFiles.find(f=>f.path.endsWith('.js')).contents,css=assets.outputFiles.find(f=>f.path.endsWith('.css')).contents
+let authenticated=true, enabled=true, fail=false, delay=0
+const deps=()=>({enabled,authenticatedIdentity:async()=>authenticated?{userId:'test-user'}:null,database:db,now:()=>10})
+const server=createServer(async(req,res)=>{
+ const u=new URL(req.url,'http://127.0.0.1')
+ const send=(status,body,type='text/plain')=>{res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store'});res.end(body)}
+ try{
+ if(u.pathname==='/'&&req.method==='GET')return send(200,'<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/proof.css"><div id="root"></div><script defer src="/proof.js"></script></html>','text/html')
+ if(/^\/fonts\/plex-(arabic|latin)-(400|500|600|700)\.woff2$/.test(u.pathname))return send(200,readFileSync(new URL('../../public'+u.pathname,import.meta.url)),'font/woff2');if(u.pathname==='/proof.js')return send(200,js,'text/javascript');if(u.pathname==='/proof.css')return send(200,css,'text/css')
+ // Test-only knobs; no external port, no real identities or credentials.
+ if(u.pathname==='/__test/control'&&req.method==='POST'){
+   const action=u.searchParams.get('action');if(action==='logout')authenticated=false;else if(action==='login')authenticated=true;else if(action==='disable')enabled=false;else if(action==='enable')enabled=true;else if(action==='fail')fail=true;else if(action==='recover')fail=false;else if(action==='delay')delay=250;else if(action==='fast')delay=0;else if(action==='revoke')await run('DELETE FROM erp_grants WHERE tenant_id=? AND branch_id=? AND user_id=? AND resource=?','tenant-a','branch-a','test-user','patient-directory');else return send(400,'invalid');return send(200,'ok')
+ }
+ if(u.pathname==='/api/patient-book/operational/list'||u.pathname==='/api/patient-book/operational'){
+  if(delay&&u.pathname.endsWith('/list'))await new Promise(r=>setTimeout(r,delay));if(fail)return send(503,'no');const handler=u.pathname.endsWith('/list')?handleCollectionHttp:handleOperationalHttp;const result=await handler(new Request(u.toString(),{method:req.method,headers:req.headers}),deps());res.writeHead(result.status,Object.fromEntries(result.headers));return res.end(Buffer.from(await result.arrayBuffer()))
+ }
+ return send(404,'not found')
+ }catch{return send(500,'test harness error')}
+})
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));console.log('PROOF_PORT='+server.address().port)
+const stop=async()=>{server.close();await mf.dispose();process.exit(0)};process.on('SIGTERM',stop);process.on('SIGINT',stop)
