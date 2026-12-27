@@ -19,6 +19,9 @@ function send(data: unknown, status = 200) {
   return Response.json(data, { status, headers })
 }
 async function respond(req: Request) {
+  // Never expose legacy role-preview routes alongside the isolated foundation proof.
+  // Legacy remains a synthetic demo outside this mode until an explicit guarded migration.
+  if (env.ERP_ACCESS_PROOF === '1') return send({ error: 'unavailable' }, 404)
   try {
     const user =
       (await getChatGPTUser()) ??
