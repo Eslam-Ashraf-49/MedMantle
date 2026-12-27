@@ -53,6 +53,40 @@ with sync_playwright() as p:
     # Stale slow list response must not reappear after navigating to another resource.
     control('delay');page.get_by_role('button',name='Clear',exact=True).click();page.get_by_role('button',name='Appointments',exact=True).click()
     expect(page.get_by_text('2027-01-01T09:00:00Z · Confirmed',exact=True)).to_be_visible();assert 'Synthetic 03' not in page.locator('main').inner_text()
+    control('fast')
+    def apt_open(day,status):
+        page.get_by_role('button',name=f'Open: 2027-01-0{day}T09:00:00Z · {status}').click()
+        expect(page.get_by_role('heading',name='Record details')).to_be_visible()
+    def audit():
+        return page.request.post(origin+'/__test/control?action=audit').json()['n']
+    with page.expect_response(lambda r: '/appointment-status?' in r.url and r.request.method=='GET') as denied:
+        apt_open(2,'Scheduled')
+    assert denied.value.status==404
+    # Await denied edit-state response; read allowed does not imply update.
+    expect(page.get_by_role('button',name='Confirm appointment')).to_have_count(0)
+    assert audit()==0
+    page.get_by_role('button',name='Close',exact=True).click()
+    control('grant-edit');apt_open(2,'Scheduled')
+    expect(page.get_by_role('button',name='Confirm appointment')).to_be_visible()
+    control('lose-reply');page.get_by_role('button',name='Confirm appointment').click()
+    expect(page.get_by_role('button',name='Open: 2027-01-02T09:00:00Z · Confirmed')).to_be_visible()
+    assert audit()==1 # committed once despite a lost HTTP response and retry
+    apt_open(2,'Confirmed');page.get_by_role('button',name='Cancel appointment',exact=True).click()
+    expect(page.get_by_text('Cancel this appointment?')).to_be_visible()
+    page.get_by_role('button',name='Go back').click();assert audit()==1
+    page.get_by_role('button',name='Cancel appointment',exact=True).click()
+    control('revoke-edit');page.get_by_role('button',name='Yes, cancel appointment').click()
+    expect(page.get_by_text('Change could not be verified. Check the current status before trying again.')).to_be_visible();assert audit()==1
+    expect(page.get_by_role('button',name='Open: 2027-01-02T09:00:00Z · Confirmed')).to_be_visible()
+    control('grant-edit');apt_open(2,'Confirmed');page.get_by_role('button',name='Cancel appointment',exact=True).click()
+    page.get_by_role('button',name='Yes, cancel appointment').click()
+    expect(page.get_by_role('button',name='Open: 2027-01-02T09:00:00Z · Cancelled')).to_be_visible();assert audit()==2
+    apt_open(2,'Cancelled')
+    expect(page.get_by_role('button',name='Cancel appointment',exact=True)).to_have_count(0)
+    # A stale intent cannot mutate the now-cancelled item, even with another key.
+    target=origin+'/api/patient-book/appointment-status?tenant=tenant-a&branch=branch-a&id=apt-02'
+    r=page.request.post(target,headers={'Origin':origin},data={'expectedRevision':0,'status':'confirmed','idempotencyKey':'stale-attempt-001'})
+    assert r.status==404 and audit()==2
     control('fast');page.get_by_role('button',name='Payments',exact=True).click();expect(page.get_by_text('No records available.')).to_be_visible()
     page.get_by_role('button',name='Patient directory',exact=True).click();expect(page.locator('.pb-list li')).to_have_count(10)
     # Validate mobile RTL/light again; controls remain within viewport and accessible via keyboard.
