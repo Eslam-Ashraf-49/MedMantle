@@ -47,16 +47,23 @@ export type OperationalObject = { resource: OperationalResource; id: string; pat
   { resource: 'appointments'; scheduledAt: string; status: string } |
   { resource: 'patient-payment'; amountMinor: number; currency: string; status: string }
 )
+/** Shared narrow projection; collection and object reads use identical validation. */
+export type ProjectionRow = Pick<Row, 'patientId' | 'displayName' | 'scheduledAt' | 'appointmentStatus' | 'amountMinor' | 'currency' | 'paymentStatus'>
+export function projectOperationalObject(resource: OperationalResource, id: string, row: ProjectionRow): OperationalObject | null {
+  const patientId = row.patientId
+  if (!patientId || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return null
+  switch (resource) {
+    case 'patient-directory': return typeof row.displayName === 'string' && row.displayName.length > 0 && row.displayName.length <= 150 ? { resource: resource, id, patientId, displayName: row.displayName } : null
+    case 'appointments': return typeof row.scheduledAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(row.scheduledAt) && typeof row.appointmentStatus === 'string' && ['scheduled','confirmed','arrived','completed','cancelled','no-show'].includes(row.appointmentStatus) ? { resource: resource, id, patientId, scheduledAt: row.scheduledAt, status: row.appointmentStatus } : null
+    case 'patient-payment': return typeof row.amountMinor === 'number' && Number.isSafeInteger(row.amountMinor) && row.amountMinor >= 0 && typeof row.currency === 'string' && /^[A-Z]{3}$/.test(row.currency) && typeof row.paymentStatus === 'string' && ['pending','paid','refunded','void'].includes(row.paymentStatus) ? { resource: resource, id, patientId, amountMinor: row.amountMinor, currency: row.currency, status: row.paymentStatus } : null
+    default: return null
+  }
+}
+
 /** Read/export the allowlisted projection from the SAME DB statement as authorization metadata. No second fetch. */
 export async function readOperationalObject(db: AccessReader, authenticatedUserId: string, request: ObjectRequest, now = Date.now()): Promise<OperationalObject | null> {
   if (request.module !== 'patient-book' || !OPERATIONAL_RESOURCES.some(r => r === request.resource) || !['read','export'].includes(request.action)) return null
   const { decision, row } = await hydrateDecision(db, authenticatedUserId, request, now)
   if (!decision.allowed || !row?.patientId || row.payloadResource !== request.resource) return null
-  const id = request.objectId, patientId = row.patientId
-  switch (request.resource) {
-    case 'patient-directory': return typeof row.displayName === 'string' && row.displayName.length > 0 ? { resource: request.resource, id, patientId, displayName: row.displayName } : null
-    case 'appointments': return typeof row.scheduledAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(row.scheduledAt) && typeof row.appointmentStatus === 'string' && ['scheduled','confirmed','arrived','completed','cancelled','no-show'].includes(row.appointmentStatus) ? { resource: request.resource, id, patientId, scheduledAt: row.scheduledAt, status: row.appointmentStatus } : null
-    case 'patient-payment': return typeof row.amountMinor === 'number' && Number.isSafeInteger(row.amountMinor) && row.amountMinor >= 0 && typeof row.currency === 'string' && /^[A-Z]{3}$/.test(row.currency) && typeof row.paymentStatus === 'string' && ['pending','paid','refunded','void'].includes(row.paymentStatus) ? { resource: request.resource, id, patientId, amountMinor: row.amountMinor, currency: row.currency, status: row.paymentStatus } : null
-    default: return null
-  }
+  return projectOperationalObject(request.resource as OperationalResource, request.objectId, row)
 }

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { Miniflare } from 'miniflare'
+import { handleCollectionHttp } from '../lib/foundation/collection-http.ts'
 import { handleOperationalHttp } from '../lib/foundation/operational-http.ts'
 
 const schema = readFileSync(new URL('../lib/foundation/sqlite-proof.sql', import.meta.url), 'utf8')
@@ -32,6 +33,11 @@ test('local D1 binding accepts the scoped SQL and denies export after custodian 
     for (const action of ['read','export']) await run('INSERT INTO erp_grants VALUES (?,?,?,?,?,?,?)','tenant-a','branch-a','accountant','patient-book','patient-payment',action,'branch')
     const deps = { enabled:true, authenticatedIdentity:async()=>({ userId:'accountant' }), database:db, now:()=>10 }
     const req = (tenant='tenant-a',mode='read')=>new Request('https://proof.example.test/api/patient-book/operational?'+new URLSearchParams({tenant,branch:'branch-a',resource:'patient-payment',id:'pay-1',mode}))
+    const collection = (tenant='tenant-a',extra={})=>new Request('https://proof.example.test/api/patient-book/operational/list?'+new URLSearchParams({tenant,branch:'branch-a',resource:'patient-payment',limit:'1',...extra}))
+    const page = await handleCollectionHttp(collection(),deps)
+    assert.equal(page.status,200)
+    assert.deepEqual(await page.json(),{items:[{resource:'patient-payment',id:'pay-1',patientId:'patient-1',amountMinor:4200,currency:'EGP',status:'paid'}],nextCursor:null})
+    for (const query of [collection('tenant-b'),collection('tenant-a',{after:'pay-1'})]) assert.deepEqual(await (await handleCollectionHttp(query,deps)).json(),{items:[],nextCursor:null})
     const read = await handleOperationalHttp(req(),deps)
     assert.equal(read.status,200)
     assert.equal((await read.json()).item.amountMinor,4200)
@@ -46,5 +52,7 @@ test('local D1 binding accepts the scoped SQL and denies export after custodian 
     assert.equal((await handleOperationalHttp(req('tenant-a','export'),deps)).status,404)
     assert.equal((await handleOperationalHttp(req(),deps)).status,200)
     assert.equal((await handleOperationalHttp(req(),{...deps,enabled:false})).status,404)
+    await run('DELETE FROM erp_grants WHERE tenant_id=? AND branch_id=? AND user_id=? AND action=?','tenant-a','branch-a','accountant','read')
+    assert.deepEqual(await (await handleCollectionHttp(collection(),deps)).json(),{items:[],nextCursor:null})
   } finally { await mf.dispose() }
 })

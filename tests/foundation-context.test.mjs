@@ -4,9 +4,10 @@ import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
 import { authorizeExistingObject } from '../lib/foundation/context.ts'
 import { MODULES, RESOURCES } from '../lib/foundation/access.ts'
+import { handleCollectionHttp } from '../lib/foundation/collection-http.ts'
 import { handleOperationalHttp } from '../lib/foundation/operational-http.ts'
 const schema=readFileSync(new URL('../lib/foundation/sqlite-proof.sql',import.meta.url),'utf8');
-function setup(){const sql=new DatabaseSync(':memory:');sql.exec(schema);const run=(q,...a)=>sql.prepare(q).run(...a);const reader={prepare(q){return{bind(...a){return{async first(){return sql.prepare(q).get(...a)||null}}}}}};
+function setup(){const sql=new DatabaseSync(':memory:');sql.exec(schema);const run=(q,...a)=>sql.prepare(q).run(...a);const reader={prepare(q){return{bind(...a){return{async first(){return sql.prepare(q).get(...a)||null},async all(){return {results:sql.prepare(q).all(...a)}}}}}}};
 for(const t of ['a','b']){run('INSERT INTO erp_tenants VALUES (?)',t);for(const b of ['x','y']){run('INSERT INTO erp_branches VALUES (?,?)',t,b)}for(const p of ['p1','p2']){run('INSERT INTO erp_patients VALUES (?,?)',t,p);for(const b of ['x','y'])run('INSERT INTO erp_branch_patients VALUES (?,?,?)',t,b,p)};for(const [u,k,p] of [['doctor','staff',null],['reception','staff',null],['accountant','staff',null],['owner','staff',null],['approver','staff',null],['patient','patient','p1'],['support','platform-support',null]]){run('INSERT INTO erp_memberships VALUES (?,?,?,?,?)',t,u,k,1,p);for(const b of ['x','y'])run('INSERT INTO erp_branch_members VALUES (?,?,?)',t,b,u)}for(const b of ['x','y']){run('INSERT INTO erp_entitlements VALUES (?,?,?,?)',t,b,'patient-book','active');for(const p of ['p1','p2'])for(const [resource,id,release] of [['clinical-record','c',p==='p1'?1:0],['appointments','apt',1],['patient-payment','pay',0],['patient-directory','dir',0]])run('INSERT INTO erp_object_index VALUES (?,?,?,?,?,?,?)',t,b,'patient-book',resource,id+p,p,release)}}
 
 for(const t of ['a','b'])for(const b of ['x','y'])for(const p of ['p1','p2']){
@@ -62,4 +63,58 @@ test('SQL: projections cannot cross resource/tenant/branch or accept mixed clini
 });
 test('module registry has approved boundaries, no cross-module purchase order or AI bypass',()=>{
   assert.equal(MODULES.length,8);assert(RESOURCES.accounting.includes('purchase-order'));assert(!RESOURCES.inventory.includes('purchase-order'));assert(RESOURCES.inventory.includes('quality-check'));assert(RESOURCES.pos.includes('sales-invoice'));assert(RESOURCES['hr-payroll'].includes('payroll'));assert(RESOURCES['reports-analytics'].includes('report'));assert(!MODULES.includes('owner-ai'));
+});
+
+const listReq=(resource='appointments',extra={},method='GET',headers={})=>new Request('https://proof.example.test/api/patient-book/operational/list?'+new URLSearchParams({tenant:'a',branch:'x',resource,...extra}),{method,headers});
+const listServe=(db,actor,request=listReq(),options={})=>handleCollectionHttp(request,{enabled:true,authenticatedIdentity:async()=>actor?{userId:actor}:null,database:db,now:()=>10,...options});
+const empty={items:[],nextCursor:null};
+const listPage=async (db,actor,request,options)=>{const r=await listServe(db,actor,request,options);assert.equal(r.status,200);assert.match(r.headers.get('Cache-Control'),/no-store/);return r.json()};
+test('collection: assignment filtering precedes limit, cursor and literal search; no global count',async()=>{
+ const{reader,run,sql}=setup();
+ // An unauthorized record sorts before the assigned record. It must not consume the first page.
+ run('INSERT INTO erp_object_index VALUES (?,?,?,?,?,?,?)','a','x','patient-book','appointments','aaa-hidden','p2',1);
+ run('INSERT INTO erp_operational_records (tenant_id,branch_id,resource,object_id,scheduled_at,appointment_status) VALUES (?,?,?,?,?,?)','a','x','appointments','aaa-hidden','2027-01-01T10:00:00Z','scheduled');
+ const first=await listPage(reader,'reception',listReq('appointments',{limit:'1'}));assert.deepEqual(first.items.map(x=>x.id),['aptp1']);assert.equal(first.nextCursor,null);assert.deepEqual(Object.keys(first).sort(),['items','nextCursor']);
+ assert.deepEqual(await listPage(reader,'reception',listReq('appointments',{after:'aptp1'})),empty);
+ assert.deepEqual(await listPage(reader,'reception',listReq('patient-directory',{q:'p2'})),empty);
+ assert.deepEqual((await listPage(reader,'reception',listReq('patient-directory',{q:'synthetic A-X-P1'}))).items.map(x=>x.id),['dirp1']);
+ for(const q of ["%' OR 1=1 --",'%', '_'])assert.deepEqual(await listPage(reader,'reception',listReq('patient-directory',{q})),empty);
+ sql.close();
+});
+test('collection: accountant has stable bounded keyset pages with exact typed fields and no duplicates',async()=>{
+ const{reader,sql}=setup();const first=await listPage(reader,'accountant',listReq('patient-payment',{limit:'1'}));assert.equal(first.nextCursor,'payp1');assert.deepEqual(first.items,[{resource:'patient-payment',id:'payp1',patientId:'p1',amountMinor:12345,currency:'EGP',status:'paid'}]);
+ const second=await listPage(reader,'accountant',listReq('patient-payment',{limit:'1',after:first.nextCursor}));assert.deepEqual(second.items.map(x=>x.id),['payp2']);assert.equal(second.nextCursor,null);assert.deepEqual(await listPage(reader,'accountant',listReq('patient-payment',{after:'payp2'})),empty);sql.close();
+});
+test('collection: absent, forbidden, other tenant/branch, wrong role have identical empty responses',async()=>{
+ const{reader,sql}=setup();for(const[a,r]of [['owner',listReq()],['support',listReq()],['doctor',listReq()],['reception',listReq('appointments',{tenant:'b'})],['reception',listReq('appointments',{tenant:'nonexistent'})],['reception',listReq('appointments',{branch:'y'})],['reception',listReq('appointments',{branch:'missing'})],['reception',listReq('patient-payment')],['reception',listReq('appointments',{after:'aptp1'})]])assert.deepEqual(await listPage(reader,a,r),empty);sql.close();
+});
+test('collection: own released patient appointment only, payment release and revocation evaluated on every request',async()=>{
+ const{reader,run,sql,grant}=setup();grant('a','x','patient','patient-directory','read','branch');assert.deepEqual((await listPage(reader,'patient',listReq())).items.map(x=>x.id),['aptp1']);assert.deepEqual(await listPage(reader,'patient',listReq('patient-directory')),empty);assert.deepEqual(await listPage(reader,'patient',listReq('patient-payment')),empty);
+ run('UPDATE erp_object_index SET released_to_patient=1 WHERE tenant_id=? AND branch_id=? AND resource=?','a','x','patient-payment');assert.deepEqual((await listPage(reader,'patient',listReq('patient-payment'))).items.map(x=>x.id),['payp1']);
+ run('UPDATE erp_object_index SET released_to_patient=0 WHERE tenant_id=? AND branch_id=? AND object_id=?','a','x','aptp1');assert.deepEqual(await listPage(reader,'patient',listReq()),empty);sql.close();
+});
+test('collection: grant, assignment, membership, entitlement and continuity revocation deny subsequent pages',async()=>{
+ const{reader,run,sql}=setup();const get=()=>listPage(reader,'reception',listReq());assert.equal((await get()).items.length,1);
+ run('DELETE FROM erp_operational_assignments WHERE tenant_id=? AND branch_id=? AND user_id=? AND resource=?','a','x','reception','appointments');assert.deepEqual(await get(),empty);
+ run('INSERT INTO erp_operational_assignments VALUES (?,?,?,?,?)','a','x','reception','p1','appointments');run('UPDATE erp_memberships SET active=0 WHERE tenant_id=? AND user_id=?','a','reception');assert.deepEqual(await get(),empty);
+ run('UPDATE erp_memberships SET active=1 WHERE tenant_id=? AND user_id=?','a','reception');run('DELETE FROM erp_grants WHERE tenant_id=? AND branch_id=? AND user_id=? AND resource=? AND action=?','a','x','reception','appointments','read');assert.deepEqual(await get(),empty);
+ run('INSERT INTO erp_grants VALUES (?,?,?,?,?,?,?)','a','x','reception','patient-book','appointments','read','assigned');run('UPDATE erp_entitlements SET state=? WHERE tenant_id=? AND branch_id=? AND module_id=?','suspended','a','x','patient-book');assert.deepEqual(await get(),empty);
+ run('INSERT INTO erp_continuity VALUES (?,?,?,?,?,?,?,?,?)','c','a','x','reception','patient-book','read','approver',100,0);assert.equal((await get()).items.length,1);assert.deepEqual(await listPage(reader,'reception',listReq(),{now:()=>100}),empty);
+ run('DELETE FROM erp_continuity_authorities WHERE tenant_id=? AND branch_id=? AND user_id=? AND module_id=?','a','x','approver','patient-book');assert.deepEqual(await get(),empty);
+ for(const state of ['closed','export-only']){run('UPDATE erp_entitlements SET state=? WHERE tenant_id=? AND branch_id=? AND module_id=?',state,'a','x','patient-book');assert.deepEqual(await get(),empty)}sql.close();
+});
+test('collection: strict HTTP args, no bulk export or clinical search, rejects forgery and duplicate keys',async()=>{
+ const{reader,sql}=setup();assert.equal((await listServe(reader,'reception',listReq(),{enabled:false})).status,404);assert.equal((await listServe(reader,null)).status,401);assert.equal((await listServe(reader,'reception',listReq('appointments',{},'POST'))).status,405);assert.equal((await listServe(undefined,'reception')).status,503);
+ for(const extra of [{role:'owner'},{patientId:'p1'},{releasedToPatient:'true'},{mode:'export'},{module:'crm'},{limit:'0'},{limit:'101'},{limit:'01'},{limit:'1.5'},{limit:'1e2'},{after:"' OR 1=1"},{after:''},{q:'anything'},{count:'true'}])assert.equal((await listServe(reader,'reception',listReq('appointments',extra))).status,400);
+ const duplicate=new Request(listReq().url+'&tenant=b');assert.equal((await listServe(reader,'reception',duplicate)).status,400);assert.equal((await listServe(reader,'reception',listReq('clinical-record'))).status,400);assert.equal((await listServe(reader,'reception',listReq('patient-directory',{q:'a'.repeat(81)}))).status,400);
+ assert.deepEqual(await listPage(reader,'owner',listReq('appointments',{},'GET',{'oai-authenticated-user-id':'reception'})),empty);sql.close();
+});
+test('collection: differential object-read parity across all fixture tenants, branches, resources, roles and entitlement states',async()=>{
+ const{reader,run,sql}=setup();const kinds=['doctor','reception','accountant','owner','approver','patient','support'];
+ for(const state of ['active','trial','grace','suspended','export-only','closed']){
+ run('UPDATE erp_entitlements SET state=? WHERE tenant_id=? AND branch_id=? AND module_id=?',state,'a','x','patient-book');
+ for(const tenant of ['a','b'])for(const branch of ['x','y'])for(const actor of kinds)for(const [resource,prefix] of [['patient-directory','dir'],['appointments','apt'],['patient-payment','pay']]){
+  const expected=[];for(const p of ['p1','p2']){const id=prefix+p;const res=await serve(reader,actor,apiReq(resource,id,'read',{tenant,branch}));if(res.status===200)expected.push((await res.json()).item);else assert.equal(res.status,404)}
+  assert.deepEqual((await listPage(reader,actor,listReq(resource,{tenant,branch}))).items,expected,`${state}/${tenant}/${branch}/${actor}/${resource}`);
+ }}sql.close();
 });
