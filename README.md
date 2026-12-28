@@ -1,4 +1,34 @@
-# Wasl | وَصل
+# MedMantle — Modular Healthcare ERP
+
+> **Development status: pre-production engineering prototype.** MedMantle is a modular, multi-tenant clinic and medical-center management platform, formerly known as Wasl (وَصل). The public source repository is not a live clinical service. Use synthetic data only; do not enter real patient records, credentials or payment information.
+
+## Product vision
+
+MedMantle brings clinical, operational and business workflows into a single healthcare ERP, starting with Egypt and designed for expansion across MENA. Modules are intended to be independently licensable and usable, with explicit integration contracts rather than tightly coupled data ownership.
+
+| Module | Intended scope |
+| --- | --- |
+| Patient Book | Patient files, appointments, visits, prescriptions, laboratory results, imaging, rehabilitation and audited clinical records |
+| Contact Center & Operations | Cases, bookings, call metadata, queues, follow-up and service workflows |
+| Accounting & Procurement | Ledger, expenses, revenue, suppliers and purchase orders |
+| Inventory, Warehouse, Manufacturing & Quality | Stock, batches, expiry, warehouses, transfers, production and quality |
+| POS, Sales & Invoices | Cashier, products, sales, receipts, refunds and invoicing |
+| CRM | Leads, relationship management and permitted marketing workflows |
+| HR & Payroll | Staff, attendance, payroll and workforce administration |
+| Reports & Analytics | Permission-scoped reports, KPIs and operational insights |
+
+The product direction is a desktop-first staff ERP, a separate mobile owner dashboard and a separate patient app. Arabic/English, RTL/LTR and light/dark are design requirements. Optional AI assistance is planned as three separately entitled and technically isolated assistants for owners, employees and patients; it is not required for the core ERP.
+
+## Engineering status and safety
+
+- **Default branch `main`:** legacy Wasl clinic operations prototype, not the complete ERP described above.
+- **Isolated branch `erp/foundation-access-v0`:** experimental, default-off access-control and signed-session proof. At commit `b3acc70aa6e7560bbcb76bfec00a7f149e6567d6`, 71 tests passed in local synthetic fixtures, including SQLite/D1 and Worker proof checks; this is not evidence of production security, clinical readiness or complete feature implementation.
+- Architecture direction: explicit tenant, branch, resource, action and entitlement scopes; server-side deny-by-default authorization; modular domain boundaries; audited integrations; independently authorized sensitive operations. Owner, staff and patient access are distinct.
+- Outstanding gates include real identity issuance and revocation lifecycle, secure ingress, migration of legacy routes, dependency remediation, independent security review, privacy and regulatory assessment, and load/operational validation. No production deployment or real patient data is authorized by this README.
+
+See the repository's Issues for the approved product scope and engineering decisions. Below is the legacy prototype's existing developer guide; preserve its functional coverage while the new foundation is built.
+
+## Legacy clinic sandbox
 Private Arabic clinic operations and subscription sandbox. Use fictional data only. Egyptian pounds, Cairo business dates and half-hour slots between 09:00 and 19:30 are demo defaults. First access provisions two sample clinics. Each newly created clinic starts empty with a fourteen-day trial.
 
 ## Boundaries
